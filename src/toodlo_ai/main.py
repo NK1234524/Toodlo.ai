@@ -18,6 +18,7 @@ from toodlo_ai.AI.Instruction.todo_creation_instruction import TODO_CREATION_INS
 from toodlo_ai.AI.Instruction.Daily_Planning_instruction import DAILY_PLANNING_INSTRUCTION
 from datetime import datetime, timedelta
 from .AI.fallback_service import claude_fallback
+import json
 from .Schemas.schema import(
     TODO,
     TODOResponse,    
@@ -136,9 +137,11 @@ async def AI_Create_Todo(request_model: AI_TODO_request, db:Session = Depends(ge
         )
         ai_result = response.parsed
     except Exception as e :
-        print(f"Gemini failed {e}")
+        print(f"Gemini failed")
         print("Switching to claude")
 
+       
+       
         claude_response = claude_fallback(
             f"""
             System instructions:
@@ -150,7 +153,21 @@ async def AI_Create_Todo(request_model: AI_TODO_request, db:Session = Depends(ge
             Return only the valid JSON matching the required response structure.
             """
         )
-        ai_result = AI_Response_Model.model_validate_json(claude_response)    
+
+        claude_response = claude_response.strip()
+
+        if claude_response.startswith("```"):
+            claude_response = claude_response.split("\n", 1)[1]
+            claude_response = claude_response.rsplit("```", 1)[0].strip()
+        
+        claude_data = json.loads(claude_response)
+
+        if isinstance(claude_data.get("breakdown"), list):
+            claude_data["breakdown"] = "\n".join(claude_data["breakdown"])
+        
+        ai_result = AI_Response_Model.model_validate(claude_data)    
+    
+    
     # print(response.parsed)
     if ai_result.action == AI_Action.clarification_required:
         pending_clarification = models.AI_Clarification_Pending(
@@ -204,30 +221,55 @@ async def AI_Todo_clarification(request_model : AI_TODO_Clarification_request,
     context = f""" current date : {date.today()}
     Original request : {pending_Clarification.original_req}
     User clarification : {request_model.clarification}"""
-    response = client.models.generate_content(
-        model = "gemini-3.6-flash",
-        contents = context,
-        config = {
-            "system_instruction":TODO_CREATION_INSTRUCTION,
-            "response_mime_type":"application/json",
-            "response_schema":AI_Response_Model
-        }
-    )
-    if response.parsed.action ==AI_Action.ready:
+    try:    
+        response = client.models.generate_content(
+            model = "gemini-3.6-flash",
+            contents = context,
+            config = {
+                "system_instruction":TODO_CREATION_INSTRUCTION,
+                "response_mime_type":"application/json",
+                "response_schema":AI_Response_Model
+            }
+        )
+        ai_result = response.parsed
+    except Exception as e:
+        print(f"Gemini failed ")
+        print("Switching to claude")
+
+        claude_response = claude_fallback(
+            f"""
+            System Instruction:
+            {TODO_CREATION_INSTRUCTION}
+            Original request:
+            {pending_Clarification.original_req}
+            User Clarification:
+            {request_model.clarification}
+            Current date:
+            {date.today()}
+            Return only valid JSON matching the required response structure."""
+        )
+        claude_response = claude_response.strip()
+        if claude_response.startwith("```"):
+            claude_response = claude_response.split("\n",1)[1]
+            claude_response = claude_response.rsplit("```",1)[0].strip()
+        ai_result=AI_Response_Model.model_validate_json(claude_response)
+    if ai_result.action==AI_Action.ready:
         new_todo = models.Todo(
-            title=response.parsed.todo.title,
-            priority=response.parsed.todo.priority,
-            status=response.parsed.todo.status,
-            description=response.parsed.todo.description,
+            title=ai_result.todo.title,
+            priority=ai_result.todo.priority,
+            status=ai_result.todo.status,
+            description=ai_result.todo.description,
             #notes=response.parsed.todo.notes,
             user_id=current_user.id,
-            due_Date=response.parsed.todo.due_Date
+            due_Date=ai_result.todo.due_Date
             )
         db.add(new_todo)
         db.commit()
         db.refresh(new_todo)
         return new_todo
-    return response.parsed
+    return ai_result
+
+
 
 # Daily planning of user from todo 
 @app.post("/Toodlo.ai/AI/CreateDailyPlan")

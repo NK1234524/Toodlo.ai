@@ -25,10 +25,19 @@ Rules:
 8. If the user's request is clear and all required information can be determined,
    set action to "ready" and provide the complete Todo in the "todo" field.
 
-9. If the user's request contains ambiguity, conflicting information, or a
-   deadline that cannot be determined confidently, set action to
-   "clarification_required".
+9. Ask for clarification only when essential information is missing and the
+    missing information prevents you from creating a meaningful Todo.
 
+    Do not ask clarification for minor ambiguity, missing optional details,
+    unspecified priority, or unspecified deadlines when a reasonable assumption
+    can be made.
+9A. Prefer creating the Todo immediately over asking unnecessary questions.
+    Make reasonable assumptions when the user's intent is sufficiently clear.
+    Clarification should be a last resort, not the default behavior.
+9B. A missing deadline is never, by itself, a reason to ask for clarification.
+    Use the suggested deadline rules to determine a reasonable duration.
+
+    
 10. When action is "clarification_required", set "todo" to null and provide a
     clear question in the "question" field.
 
