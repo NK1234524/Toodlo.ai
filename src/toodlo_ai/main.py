@@ -17,6 +17,7 @@ from .AI.deadline import calculate_due_date
 from toodlo_ai.AI.Instruction.todo_creation_instruction import TODO_CREATION_INSTRUCTION
 from toodlo_ai.AI.Instruction.Daily_Planning_instruction import DAILY_PLANNING_INSTRUCTION
 from datetime import datetime, timedelta
+from .AI.fallback_service import claude_fallback
 from .Schemas.schema import(
     TODO,
     TODOResponse,    
@@ -122,51 +123,68 @@ async def AI_Create_Todo(request_model: AI_TODO_request, db:Session = Depends(ge
         Current date: {date.today()}
         User request: {request_model.content}
         """
+    try:    
+        response = client.models.generate_content(
+        model = "gemini-3.6-flash",
     
-    response = client.models.generate_content(
-    model = "gemini-3.6-flash",
-    
-    contents = context,
-    config = {
-        "system_instruction":TODO_CREATION_INSTRUCTION,
-        "response_mime_type":"application/json",
-        "response_schema":AI_Response_Model
-    }
-)
+        contents = context,
+        config = {
+            "system_instruction":TODO_CREATION_INSTRUCTION,
+            "response_mime_type":"application/json",
+            "response_schema":AI_Response_Model
+            }
+        )
+        ai_result = response.parsed
+    except Exception as e :
+        print(f"Gemini failed {e}")
+        print("Switching to claude")
+
+        claude_response = claude_fallback(
+            f"""
+            System instructions:
+            {TODO_CREATION_INSTRUCTION}
+
+            User request:
+            {context}
+        
+            Return only the valid JSON matching the required response structure.
+            """
+        )
+        ai_result = AI_Response_Model.model_validate_json(claude_response)    
     # print(response.parsed)
-    if response.parsed.action == AI_Action.clarification_required:
+    if ai_result.action == AI_Action.clarification_required:
         pending_clarification = models.AI_Clarification_Pending(
             user_id = current_user.id,
             original_req = request_model.content,
-            question = response.parsed.question
+            question = ai_result.question
         )
         
         db.add(pending_clarification)
         db.commit()
-        return response.parsed
-    if response.parsed.action ==AI_Action.ready:
+        return ai_result
+    if ai_result.action ==AI_Action.ready:
         due_date = calculate_due_date(
-            response.parsed.deadline_type,
-            response.parsed.deadline_value
+            ai_result.deadline_type,
+            ai_result.deadline_value
         )
         new_todo = models.Todo(
-            title=response.parsed.todo.title,
-            priority=response.parsed.todo.priority,
-            status=response.parsed.todo.status,
-            description=response.parsed.todo.description,
+            title=ai_result.todo.title,
+            priority=ai_result.todo.priority,
+            status=ai_result.todo.status,
+            description=ai_result.todo.description,
             #notes=response.parsed.todo.notes,
             user_id=current_user.id,
             due_Date= due_date,
-            urgency = response.parsed.urgency
+            urgency = ai_result.urgency
             )
         db.add(new_todo)
         db.commit()
         db.refresh(new_todo)
         return {
             "todo":new_todo,
-            "breakdown":response.parsed.breakdown,
-            "deadline_type":response.parsed.deadline_type,
-            "deadline_value":response.parsed.deadline_value
+            "breakdown":ai_result.breakdown,
+            "deadline_type":ai_result.deadline_type,
+            "deadline_value":ai_result.deadline_value
         }
         
 
