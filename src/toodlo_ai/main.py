@@ -249,10 +249,18 @@ async def AI_Todo_clarification(request_model : AI_TODO_Clarification_request,
             Return only valid JSON matching the required response structure."""
         )
         claude_response = claude_response.strip()
-        if claude_response.startwith("```"):
+        
+        if claude_response.startswith("```"):
             claude_response = claude_response.split("\n",1)[1]
             claude_response = claude_response.rsplit("```",1)[0].strip()
-        ai_result=AI_Response_Model.model_validate_json(claude_response)
+
+        claude_data = json.loads(claude_response)
+
+        if isinstance(claude_data.get("breakdown"),list):
+            claude_data["breakdown"] = "\n".join(claude_data["breakdown"])
+        
+        ai_result=AI_Response_Model.model_validate(claude_data)
+    
     if ai_result.action==AI_Action.ready:
         new_todo = models.Todo(
             title=ai_result.todo.title,
@@ -261,7 +269,8 @@ async def AI_Todo_clarification(request_model : AI_TODO_Clarification_request,
             description=ai_result.todo.description,
             #notes=response.parsed.todo.notes,
             user_id=current_user.id,
-            due_Date=ai_result.todo.due_Date
+            due_Date=ai_result.todo.due_Date,
+            urgency=ai_result.urgency
             )
         db.add(new_todo)
         db.commit()
@@ -298,16 +307,59 @@ async def Create_Daily_Plan(
         ]
     }
     '''
-    response = client.models.generate_content(
-            model = "gemini-3.6-flash",
-            contents = context,
-            config = {
-                "system_instruction":DAILY_PLANNING_INSTRUCTION,
-                "response_mime_type":"application/json",
-                "response_schema":AI_Dailyplan
-            }
-        )
-    daily_plan = response.parsed
+    try:    
+            response = client.models.generate_content(
+                model = "gemini-3.6-flash",
+                contents = context,
+                config = {
+                    "system_instruction":DAILY_PLANNING_INSTRUCTION,
+                    "response_mime_type":"application/json",
+                    "response_schema":AI_Dailyplan
+                }
+            )
+            daily_plan = response.parsed
+    except Exception as e:
+            print(f"Gemini failed ")
+            print("Switching to claude")
+    
+            claude_response = claude_fallback(
+                f"""
+                System Instruction:
+                {DAILY_PLANNING_INSTRUCTION}
+                Current date and user's incomplete task:
+                {context}
+                 Required JSON structure:
+    {{
+        "tasks": [
+            {{
+                "todo_id": 3,
+                "reason": "Reason for scheduling this task"
+            }}
+        ]
+    }}
+
+    Rules:
+    - The root object must contain a "tasks" key.
+    - "tasks" must be a list of objects.
+    - Each object must contain "todo_id" (integer) and "reason" (string).
+    - todo_id must correspond to an ID from the user's incomplete Todos.
+    - Do not invent Todo IDs.
+    - Return only valid JSON. No markdown fences or additional text."""
+            )
+            claude_response = claude_response.strip()
+            
+            if claude_response.startswith("```"):
+                claude_response = claude_response.split("\n",1)[1]
+                claude_response = claude_response.rsplit("```",1)[0].strip()
+    
+            claude_data = json.loads(claude_response)
+    
+            # if isinstance(claude_data.get("breakdown"),list):
+            #     claude_data["breakdown"] = "\n".join(claude_data["breakdown"])
+            
+            daily_plan=AI_Dailyplan.model_validate(claude_data)
+    
+
     if daily_plan is None :
         raise HTTPException(
             status_code=502,
@@ -338,6 +390,12 @@ async def Create_Daily_Plan(
     db.commit()
     # print("Commit Successful")
     return daily_plan
+
+
+
+
+
+
 
 # Adaptive Replanning
 @app.post("/Toolo.ai/AI/AdaptiveReplan")
@@ -418,7 +476,7 @@ async def Adaptive_Replan(
     for todo in unfinished_task:
         candidate_tasks.append({
             "id":todo.id,
-            "titile":todo.title,
+            "title":todo.title,
             "description":todo.description,
             "priority":todo.priority,
             "urgency":todo.urgency,
@@ -429,7 +487,7 @@ async def Adaptive_Replan(
     for todo in additional_Task:
         candidate_tasks.append({
             "id":todo.id,
-            "titile":todo.title,
+            "title":todo.title,
             "description":todo.description,
             "priority":todo.priority,
             "urgency":todo.urgency,
@@ -441,7 +499,9 @@ async def Adaptive_Replan(
         "current date" : date.today().isoformat(),
         "candidate_tasks":candidate_tasks
     }
-    response = client.models.generate_content(
+
+    try:
+        response = client.models.generate_content(
         model = "gemini-3.6-flash",
         contents = str(context),
         config = {
@@ -450,7 +510,49 @@ async def Adaptive_Replan(
             "response_schema":AI_Dailyplan
         }
     )
-    daily_plan = response.parsed
+        daily_plan = response.parsed
+
+    except Exception as e:
+        print("Gemini faield")
+        print("Switching to Claude")
+        claude_response = claude_fallback(
+        f"""
+        System Instruction:
+        {DAILY_PLANNING_INSTRUCTION}
+
+        Current date and candidate tasks for adaptive replanning:
+        {context}
+
+        Required JSON structure:
+        {{
+            "tasks": [
+                {{
+                    "todo_id": 3,
+                    "reason": "Reason for scheduling this task"
+                }}
+            ]
+        }}
+
+        Rules:
+        - The root object must contain a "tasks" key.
+        - "tasks" must be a list of objects.
+        - Each object must contain "todo_id" (integer) and "reason" (string).
+        - todo_id must correspond to an ID from the candidate tasks.
+        - Do not invent Todo IDs.
+        - Return only valid JSON. No markdown fences or additional text.
+        """
+    )
+
+    claude_response = claude_response.strip()
+
+    if claude_response.startswith("```"):
+        claude_response = claude_response.split("\n", 1)[1]
+        claude_response = claude_response.rsplit("```", 1)[0].strip()
+
+    claude_data = json.loads(claude_response)
+
+    daily_plan = AI_Dailyplan.model_validate(claude_data)
+    
 
     if daily_plan is None :
         raise HTTPException(
@@ -465,13 +567,13 @@ async def Adaptive_Replan(
     
     if len(returned_ids) != len(set(returned_ids)):
         raise HTTPException(
-            status_code = "502",
+            status_code = 502,
             detail = "AI returned duplicated output"
         )
 
     if not set(returned_ids).issubset(valid_todo_ids):
         raise HTTPException(
-            status_code = "502",
+            status_code = 502,
             detail = "AI returned an inelligible TODO ID"
         )
     # After adaptive replanning the data is inserted into the DB.
