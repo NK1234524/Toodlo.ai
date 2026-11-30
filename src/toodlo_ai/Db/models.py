@@ -1,6 +1,7 @@
 from sqlalchemy import Integer, Column,Boolean, String, DateTime, ForeignKey
 from .database import Base
 from datetime import datetime , timezone
+from pgvector.sqlalchemy import Vector
 
 class Todo(Base):
     __tablename__ = "todos"
@@ -16,6 +17,7 @@ class Todo(Base):
     user_id = Column(Integer, ForeignKey("users.id"),nullable=False )
     due_Date = Column(DateTime(timezone=True),nullable=True)
     urgency = Column(String , nullable=False)
+    embedding = Column(Vector(384),nullable=True)
 
 class User(Base):
     __tablename__ ="users"
