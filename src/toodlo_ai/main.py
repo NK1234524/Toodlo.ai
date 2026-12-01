@@ -30,7 +30,7 @@ from .Schemas.schema import(
     AI_Action,
     AI_Dailyplan
 )
-
+from Services.embedding_service import prepare_todo_text,generate_embedding
 
 pwd_hash = PasswordHash.recommended()
 Base.metadata.create_all(bind=engine)
@@ -99,19 +99,27 @@ async def Login(form_depends:Annotated[OAuth2PasswordRequestForm,  Depends()],
 async def CreateTodo(todo:TODO,db:Session = Depends(get_db),
     current_user:models.User = Depends(get_current_user)):
 
-    new_todo=models.Todo(
+    # Embedding part 
+    todo_text = prepare_todo_text(todo.title,todo.description)
+    embedding = generate_embedding(todo_text)
+
+    new_todo=models.Todo( # new_todo is a constructor here
         title = todo.title,
         priority = todo.priority,
         status = todo.status,
         description=todo.description,
         #notes = todo.notes,
         user_id = current_user.id,
-        due_Date = todo.due_Date
+        due_Date = todo.due_Date,
+        urgency = todo.urgency,
+        embedding = embedding
     )
 
     db.add(new_todo)
     db.commit()
     db.refresh(new_todo)
+
+    
 
     return new_todo
 
