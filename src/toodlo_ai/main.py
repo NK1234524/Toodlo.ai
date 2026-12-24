@@ -642,12 +642,19 @@ async def Update_Todo(id:int, todo:TODO, db:Session=Depends(get_db),
 
     if existing_todo is None:
         raise HTTPException(status_code=404,detail="Todo Not found")
+
+    # Embedding control system 
+    if (existing_todo.title!=todo.title or existing_todo.description !=todo.description):
+        todo_text = prepare_todo_text(todo.title,todo.description)
+        embedding = generate_embedding(todo_text)
+        existing_todo.embedding = embedding
     
     existing_todo.title = todo.title
     existing_todo.priority = todo.priority
     existing_todo.status = todo.status
     existing_todo.description = todo.description
     existing_todo.urgency = todo.urgency
+    
     #existing_todo.notes = todo.notes
 
     db.commit()
